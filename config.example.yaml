@@ -1,0 +1,74 @@
+# proxmox_rolling_upgrade.py configuration
+#
+# The API is cluster-wide, so one endpoint is enough — but list SEVERAL so the
+# script can fail over while it reboots the node currently serving the API.
+
+cluster:
+  api_hosts:
+    - pve1.example.com
+    - pve2.example.com
+    - pve3.example.com
+  api_port: 8006
+  verify_ssl: false          # true if your PVE API certs are trusted
+
+  # Preferred: API token (Datacenter -> Permissions -> API Tokens).
+  # The token needs (at least): VM.Migrate + VM.Audit on /vms,
+  # Sys.Audit + Sys.Modify + Sys.PowerMgmt on /nodes, Sys.Audit on /,
+  # and Sys.Modify on / for the Ceph flag endpoints.
+  # Create it with "Privilege Separation" OFF, or grant the token itself the roles.
+  token_user: root@pam
+  token_name: rolling-upgrade
+  token_secret: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+
+  # Alternative: username/password (used only if token_secret is absent)
+  # username: root@pam
+  # password: secret
+
+# Package upgrades run over SSH (Proxmox has no API endpoint that performs
+# apt upgrades). Key-based root SSH to every node is required.
+ssh:
+  user: root
+  key_file: ~/.ssh/id_ed25519
+  port: 22
+  # If node names don't resolve from where you run the script:
+  # node_addresses:
+  #   pve1: 10.0.0.11
+  #   pve2: 10.0.0.12
+  #   pve3: 10.0.0.13
+
+options:
+  # Order in which hosts are drained/upgraded/rebooted.
+  # Omit (or leave empty) to process all online nodes alphabetically.
+  maintenance_order: [pve1, pve2, pve3]
+
+  # VMIDs the script must not migrate. A running excluded guest on a host
+  # being drained aborts the run; a stopped one just stays put.
+  exclude_vms: []
+
+  # Warn when a migration would push a target node's projected memory
+  # usage above this fraction of its physical RAM.
+  mem_target_pct: 0.85
+
+  # Running LXC containers cannot live-migrate; they are migrated in
+  # "restart" mode (brief downtime). Set false to abort instead.
+  allow_lxc_restart_migration: true
+
+  # Pass --with-local-disks on live QEMU migrations (needed only if VMs
+  # have disks on node-local storage instead of Ceph/shared storage).
+  with_local_disks: false
+
+  # Timeouts (seconds)
+  migrate_timeout: 3600      # per-VM migration
+  reboot_timeout: 1800       # host down + back online
+  ceph_timeout: 3600         # HEALTH_OK / OSDs-up waits
+  poll_interval: 10
+  settle_seconds: 30         # grace period after a node returns
+
+  # Runs on each host via SSH before its reboot. The default dist-upgrade
+  # pulls everything from the configured repos, including Ceph packages.
+  upgrade_command: >-
+    apt-get update &&
+    DEBIAN_FRONTEND=noninteractive apt-get -y
+    -o 'Dpkg::Options::=--force-confdef'
+    -o 'Dpkg::Options::=--force-confold'
+    dist-upgrade
